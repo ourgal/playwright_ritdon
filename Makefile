@@ -43,8 +43,8 @@ install:
 md: ${FILES}
 
 ${FILES}:
-	pandoc -f html $(dir $@)output.html -t markdown -o $@ --wrap=none
-	perl scripts/md_fixup.pl $@
+	pandoc -f html "$(dir $@)output.html" -t markdown -o "$@" --wrap=none
+	perl scripts/md_fixup.pl "$@"
 
 PHONY: pull
 pull:
