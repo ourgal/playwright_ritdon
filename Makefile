@@ -15,6 +15,11 @@ endif
 all:
 	@pnpm exec patchright test $(args) tests/main.spec.ts
 
+# Offline regression tests for the "服务器繁忙" unavailable-book page.
+.PHONY: test_busy
+test_busy:
+	@HEADLESS=1 pnpm exec patchright test tests/server_busy.spec.ts
+
 titles: pull title title_zht title_other
 
 title:

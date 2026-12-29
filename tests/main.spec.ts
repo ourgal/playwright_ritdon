@@ -6,6 +6,7 @@ import {
   switchPage,
   downloadBook,
   getBookNum,
+  ServerBusyError,
 } from './lib/ritdon.js';
 
 const BOOK_INDEX = parseInt(process.env.BOOK_INDEX ?? '0', 10) || 0;
@@ -22,7 +23,15 @@ test('main', async ({ page }) => {
   if (DOWNLOAD_FULL_PAGE == 1) {
     const bookNum = await getBookNum(page);
     for (let i = 0; i < bookNum; i++){
-      await downloadBook(page, i);
+      try {
+        await downloadBook(page, i);
+      } catch (error) {
+        if (error instanceof ServerBusyError) {
+          console.warn(`Skipping unavailable book at index ${i}: ${error.message}`);
+        } else {
+          throw error;
+        }
+      }
 
       await page.goto(HOME_PAGE);
       await loading(page);

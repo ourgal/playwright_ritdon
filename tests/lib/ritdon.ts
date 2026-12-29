@@ -1,5 +1,5 @@
-import { appendFile, mkdir, writeFile, access, constants, rename } from 'fs/promises';
-import { expect, Page } from 'patchright/test';
+import { appendFile, mkdir, writeFile, access, constants, rename, rm } from 'fs/promises';
+import { expect, Locator, Page } from 'patchright/test';
 import path from 'path';
 import dotenv from 'dotenv';
 
@@ -9,6 +9,54 @@ export const HOME_PAGE = "https://ritdon.com/epub_library.php";
 
 // tests/lib/ -> project root (two levels up)
 export const projectRoot = path.resolve(import.meta.dirname, '../..');
+
+// "服务器繁忙，请稍候" is not a transient outage: ritdon serves it as a soft
+// error page for books that cannot be opened. Never retry or reload; detect it
+// and fail immediately so callers can skip the book instead of freezing on
+// selectors that will never appear.
+export class ServerBusyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ServerBusyError';
+  }
+}
+
+const BUSY_PATTERN = /服务器繁忙|server\s*(is\s*)?busy/i;
+
+// Book URLs carry a one-off token; never echo it into logs.
+function safeUrl(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+}
+
+export async function isServerBusy(page: Page): Promise<boolean> {
+  const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '');
+  return BUSY_PATTERN.test(text);
+}
+
+export async function assertNotServerBusy(page: Page): Promise<void> {
+  if (await isServerBusy(page)) {
+    throw new ServerBusyError(`ritdon book unavailable (服务器繁忙) at ${safeUrl(page.url())}`);
+  }
+}
+
+// Poll for the expected element while failing fast on the busy page, instead of
+// blocking in expect(...).toBeVisible() on a page that will never show it.
+export async function waitForVisible(page: Page, locator: Locator, timeout = 60000): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (true) {
+    await assertNotServerBusy(page);
+    if (await locator.isVisible()) return;
+    if (Date.now() >= deadline) {
+      await expect(locator).toBeVisible({ timeout: 1000 });
+      return;
+    }
+    await page.waitForTimeout(500);
+  }
+}
 
 // The math captcha is an addition shown in a <p>. Match the equation itself
 // instead of "the first <p>" so a second paragraph on the page cannot feed the
@@ -39,16 +87,19 @@ export async function verify(page: Page) {
 
 export async function loading(page: Page) {
   await verify(page);
-  await expect(page.getByRole('button', { name: '跳转' })).toBeVisible({ timeout: 1200000 });
+  await waitForVisible(page, page.getByRole('button', { name: '跳转' }), 1200000);
 }
 
 export async function nextPage(page: Page) {
+  await assertNotServerBusy(page);
   const btn = page.locator('a#btnNext');
   const count = await btn.count();
   if (count > 0) {
     const href = await btn.getAttribute('href');
     if (href != "#") {
-      await btn.click();
+      await Promise.all([page.waitForEvent('framenavigated', { timeout: 60000 }), btn.click()]);
+      await page.waitForLoadState('networkidle');
+      await assertNotServerBusy(page);
       return true;
     }
     else {
@@ -68,7 +119,12 @@ export async function saveNextPage(page: Page, title: string, img_index: number)
 }
 
 export async function openBook(page: Page, index: number) {
-  await page.locator('div.book-cover').nth(index).locator('a').click();
+  await Promise.all([
+    page.waitForEvent('framenavigated', { timeout: 60000 }),
+    page.locator('div.book-cover').nth(index).locator('a').click(),
+  ]);
+  await page.waitForLoadState('networkidle');
+  await assertNotServerBusy(page);
 }
 
 export async function getBookTitle(page: Page, index: number): Promise<string> {
@@ -93,7 +149,7 @@ export async function switchPage(page: Page, page_index: number) {
   await page.locator('#page-input').fill(page_index.toString());
   await page.getByRole('button', { name: '跳转' }).click();
   await page.waitForResponse('**/epub_library.php*');
-  await expect(page.locator('div.book-cover').nth(0)).toBeVisible({ timeout: 60000 });
+  await waitForVisible(page, page.locator('div.book-cover').nth(0));
 }
 
 export async function saveBase64(raw: string, title: string, img_index: number) {
@@ -127,7 +183,7 @@ export async function saveContent(page: Page, title: string, img_index: number) 
   await verify(page);
 
   await page.waitForLoadState('networkidle');
-  await expect(page.locator('button#btnPanel')).toBeVisible({ timeout: 60000 });
+  await waitForVisible(page, page.locator('button#btnPanel'));
   const body = await page.locator('div.content-area').innerHTML();
 
   const matches = body.match(/"(data:image\/(jpeg|png|svg\+xml);base64,.*?)"/g) || [];
@@ -160,6 +216,7 @@ export async function search(page: Page, keyword: string) {
   await page.getByPlaceholder("搜索书籍...").fill(keyword)
   await page.getByRole('button', { name: '搜索' }).click();
   await page.waitForResponse('**/epub_library.php*');
+  await assertNotServerBusy(page);
 }
 
 export async function getPageNum(page: Page) {
@@ -227,20 +284,29 @@ export async function downloadBook(page: Page, index: number) {
     throw error;
   }
 
+  // Open first so a busy book page never replaces an existing output.html.
   await openBook(page, index);
 
   const file = path.join(projectRoot, 'output', bookTitle, 'output.html');
   const bakFile = path.join(projectRoot, 'output', bookTitle, 'output.html.bak');
 
-  if (await checkFile(file)) {
+  const hadFile = await checkFile(file);
+  if (hadFile) {
     await rename(file, bakFile);
   }
 
   let img_index = 0;
-  img_index = await saveContent(page, bookTitle, img_index);
-
-  while (img_index >= 0) {
-    img_index = await saveNextPage(page, bookTitle, img_index)
+  try {
+    img_index = await saveContent(page, bookTitle, img_index);
+    while (img_index >= 0) {
+      img_index = await saveNextPage(page, bookTitle, img_index)
+    }
+  } catch (error) {
+    if (error instanceof ServerBusyError && hadFile) {
+      await rm(file, { force: true }).catch(() => {});
+      await rename(bakFile, file).catch(() => {});
+    }
+    throw error;
   }
 }
 
@@ -277,5 +343,5 @@ export async function blockImages(page: Page) {
 
 export async function switchCategory(page: Page, cat: string = 'traditional') {
   await page.locator('select#cat-select').selectOption(cat);
-  await expect(page.getByRole('button', { name: '跳转' })).toBeVisible({ timeout: 10000 });
+  await waitForVisible(page, page.getByRole('button', { name: '跳转' }), 10000);
 }
