@@ -187,12 +187,7 @@ BOOK_INDEX = <book_index> or use environment variable: process.env.BOOK_INDEX
 
 ## Notes for Debugging
 
-0. **"服务器繁忙，请稍候" busy page** → the site returns HTTP 200 with that HTML for a
-   book that cannot be opened, not a transient outage, so normal selectors never appear
-   and tests appear to freeze. `tests/lib/ritdon.ts` detects it (`isServerBusy` /
-   `assertNotServerBusy`) and immediately throws `ServerBusyError` with no retries;
-   `DOWNLOAD_FULL_PAGE=1` skips that book and restores any `output.html.bak` instead of
-   aborting the batch. Run the offline regression suite with `make test_busy`.
+0. **"服务器繁忙，请稍候" / "加载失败" / "访问被拒绝：可疑请求特征" busy or blocked pages** → ritdon serves these HTTP 200 pages when a book cannot be opened, a search returns no results (ajax book-list returns HTML instead of JSON, `Unexpected token '<'`), or the WAF rejects a request. `tests/lib/ritdon.ts` detects them (`isServerBusy` / `assertNotServerBusy`) and immediately throws `ServerBusyError` with no retries; `DOWNLOAD_FULL_PAGE=1` skips that book and restores any `output.html.bak` instead of aborting the batch. Run the offline regression suite with `make test_busy`.
 
 1. **Captcha handling failures** → Increase timeout, check if text extraction regex works
 2. **TypeScript errors on lint/typecheck** → Use TS fix command: `pnpm exec patchright fix` (if available) or add type definitions manually
