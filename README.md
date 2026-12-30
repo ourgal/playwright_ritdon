@@ -80,7 +80,23 @@ Download it.
 ```sh
 make
 
-# or
+# or with CLI flags (override .env; see `make help` for all flags)
+make all args='--keyword "雖然我是注定沒落的貴族" --all --headless'
+node scripts/cli.mjs --keyword "雖然我是注定沒落的貴族" --book-index 0 --one --dry-run
 
+# or
 pnpm exec patchright text --head tests/main.spec.ts
+```
+
+### CLI flags
+
+`scripts/cli.mjs` wraps `pnpm exec patchright test` (Playwright Test has no custom
+flags of its own). Precedence is CLI flag > shell env > `.env`. Flags:
+`-k/--keyword`, `-i/--book-index`, `-p/--page`, `--all/--full`, `--one/--single`,
+`--headed`, `--headless`, `-s/--spec`, `--dry-run`, `-h/--help`, and `--` to pass
+remaining arguments straight to `patchright test`.
+
+```sh
+node --test scripts/cli.test.mjs   # offline unit tests for the flag parser
+make test_busy                      # offline busy-page regression suite
 ```

@@ -7,39 +7,39 @@ ifneq ($(wildcard .env),)
 	include .env
 endif
 
-ifeq ($(HEADLESS),1)
-else
-	args += --headed
-endif
-
 all:
-	@pnpm exec patchright test $(args) tests/main.spec.ts
+	@node scripts/cli.mjs --spec all $(args)
 
 # Offline regression tests for the "服务器繁忙" unavailable-book page.
 .PHONY: test_busy
 test_busy:
-	@HEADLESS=1 pnpm exec patchright test tests/server_busy.spec.ts
+	@node scripts/cli.mjs --spec busy --headless
 
 titles: pull title title_zht title_other
 
 title:
 	@-rm $(title).txt
-	@pnpm exec patchright test $(args) tests/title.spec.ts
+	@node scripts/cli.mjs --spec title $(args)
 	@pwsh -c "cat $(title).txt | sort > $(title)_sorted.txt"
 
 title_zht:
 	@-rm $(title)_zht.txt
-	@pnpm exec patchright test $(args) tests/title_zht.spec.ts
+	@node scripts/cli.mjs --spec title_zht $(args)
 	@pwsh -c "cat $(title)_zht.txt | sort > $(title)_zht_sorted.txt"
 
 title_other:
 	@-rm $(title)_other.txt
-	@pnpm exec patchright test $(args) tests/title_other.spec.ts
+	@node scripts/cli.mjs --spec title_other $(args)
 	@pwsh -c "cat $(title)_other.txt | sort > $(title)_other_sorted.txt"
 
 PHONY: auth
 auth:
-	@pnpm exec patchright test $(args) tests/auth.setup.ts
+	@node scripts/cli.mjs --spec auth $(args)
+
+# Show the CLI flags supported by the wrapper.
+.PHONY: help
+help:
+	@node scripts/cli.mjs --help
 
 PHONY: install
 install:
