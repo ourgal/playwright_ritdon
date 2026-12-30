@@ -10,10 +10,11 @@ export const HOME_PAGE = "https://ritdon.com/epub_library.php";
 // tests/lib/ -> project root (two levels up)
 export const projectRoot = path.resolve(import.meta.dirname, '../..');
 
-// "服务器繁忙，请稍候" is not a transient outage: ritdon serves it as a soft
-// error page for books that cannot be opened. Never retry or reload; detect it
-// and fail immediately so callers can skip the book instead of freezing on
-// selectors that will never appear.
+// "服务器繁忙，请稍候", "加载失败" (zero-result search / ajax HTML instead of
+// JSON) and "访问被拒绝：可疑请求特征" (WAF) are not transient outages: ritdon
+// serves these HTTP 200 pages when a book or search cannot be opened. Never
+// retry or reload; detect them and fail immediately so callers can skip the
+// book instead of freezing on selectors that will never appear.
 export class ServerBusyError extends Error {
   constructor(message: string) {
     super(message);
@@ -21,7 +22,7 @@ export class ServerBusyError extends Error {
   }
 }
 
-const BUSY_PATTERN = /服务器繁忙|server\s*(is\s*)?busy/i;
+const BUSY_PATTERN = /服务器繁忙|server\s*(is\s*)?busy|加载失败|访问被拒绝|可疑请求特征|Unexpected token '<'/i;
 
 // Book URLs carry a one-off token; never echo it into logs.
 function safeUrl(url: string): string {
@@ -32,14 +33,19 @@ function safeUrl(url: string): string {
   }
 }
 
-export async function isServerBusy(page: Page): Promise<boolean> {
+async function busyReason(page: Page): Promise<string | null> {
   const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '');
-  return BUSY_PATTERN.test(text);
+  return text.match(BUSY_PATTERN)?.[0] ?? null;
+}
+
+export async function isServerBusy(page: Page): Promise<boolean> {
+  return (await busyReason(page)) !== null;
 }
 
 export async function assertNotServerBusy(page: Page): Promise<void> {
-  if (await isServerBusy(page)) {
-    throw new ServerBusyError(`ritdon book unavailable (服务器繁忙) at ${safeUrl(page.url())}`);
+  const reason = await busyReason(page);
+  if (reason) {
+    throw new ServerBusyError(`ritdon unavailable (${reason}) at ${safeUrl(page.url())}`);
   }
 }
 
@@ -87,7 +93,7 @@ export async function verify(page: Page) {
 
 export async function loading(page: Page) {
   await verify(page);
-  await waitForVisible(page, page.getByRole('button', { name: '跳转' }), 1200000);
+  await waitForVisible(page, page.getByRole('button', { name: '跳转' }), 60000);
 }
 
 export async function nextPage(page: Page) {
@@ -276,6 +282,7 @@ export async function downloadBook(page: Page, index: number) {
   if (index < 0 || index > 19) {
     index = 0;
   }
+  await assertNotServerBusy(page);
   let bookTitle: string;
   try {
     bookTitle = await getBookTitle(page, index);
